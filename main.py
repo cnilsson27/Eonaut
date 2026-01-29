@@ -1,188 +1,144 @@
-from fastapi import FastAPI, HTTPException, Depends, Header
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from sqlalchemy import create_engine, Column, Integer, String, ForeignKey, Float, JSON, DateTime
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, Session, relationship
 from typing import List, Optional
-import datetime
+import sqlite3
+import os
 
-# --- CONFIG ---
-DATABASE_URL = "sqlite:///./nato_enterprise.db"
-engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-Base = declarative_base()
+# --- INITIERA APPEN ---
+app = FastAPI()
 
-API_SECRET = "NATO-TOP-SECRET-KEY-2026"
+# Tillåt trafik från alla håll (bra för utveckling och mobiltest)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
-app = FastAPI(title="EXONAUT v30.1 STABLE")
-app.mount("/static", StaticFiles(directory="static"), name="static")
+# --- DATABAS SETUP ---
+DB_FILE = "nato_enterprise.db"
 
-# --- DATABASE MODELS ---
-
-class UserDB(Base):
-    __tablename__ = "users"
-    id = Column(Integer, primary_key=True, index=True)
-    username = Column(String, unique=True)
-    password = Column(String)
-    side = Column(String)
-    role = Column(String)
-
-class AuditDB(Base):
-    __tablename__ = "audit_logs"
-    id = Column(Integer, primary_key=True, index=True)
-    timestamp = Column(DateTime, default=datetime.datetime.utcnow)
-    username = Column(String)
-    action = Column(String)
-    details = Column(String)
-
-class ExerciseDB(Base):
-    __tablename__ = "exercises"
-    id = Column(Integer, primary_key=True, index=True)
-    name = Column(String)
-    type = Column(String)
-    status = Column(String)
-    start_date = Column(String)
-    end_date = Column(String)
+def init_db():
+    """Skapar alla tabeller om de inte finns."""
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
     
-    budget_allocated = Column(Integer, default=0)
-    budget_spent = Column(Integer, default=0)
-    fsor_capability = Column(String)
-    fsor_target = Column(Integer, default=100)
-    fsor_current = Column(Integer, default=0)
+    # 1. Övningar (MTEP)
+    c.execute('''CREATE TABLE IF NOT EXISTS exercises (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, 
+        name TEXT, 
+        type TEXT, 
+        start_date TEXT, 
+        end_date TEXT, 
+        fsor_capability TEXT, 
+        fsor_target INTEGER, 
+        budget INTEGER, 
+        budget_allocated INTEGER DEFAULT 0
+    )''')
+
+    # 2. Faser (J7 Planering)
+    c.execute('''CREATE TABLE IF NOT EXISTS phases (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, 
+        exercise_id INTEGER, 
+        name TEXT, 
+        start_date TEXT, 
+        end_date TEXT, 
+        color TEXT
+    )''')
+
+    # 3. Logistik (SOR / J4)
+    c.execute('''CREATE TABLE IF NOT EXISTS requirements (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, 
+        exercise_id INTEGER, 
+        category TEXT, 
+        item TEXT, 
+        quantity INTEGER, 
+        cost INTEGER, 
+        priority TEXT, 
+        location TEXT, 
+        justification TEXT, 
+        cost_center TEXT, 
+        phase_needed TEXT, 
+        status TEXT DEFAULT 'REQUESTED'
+    )''')
+
+    # 4. Förband/Deltagare (ORBAT)
+    c.execute('''CREATE TABLE IF NOT EXISTS units (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, 
+        exercise_id INTEGER, 
+        name TEXT, 
+        callsign TEXT, 
+        type TEXT, 
+        side TEXT, 
+        pax INTEGER DEFAULT 0, 
+        vehicles INTEGER DEFAULT 0, 
+        status TEXT DEFAULT 'INVITED'
+    )''')
+
+    # 5. Händelser (MEL / ATO / C2)
+    c.execute('''CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, 
+        exercise_id INTEGER, 
+        unit_id INTEGER, 
+        type TEXT, 
+        title TEXT, 
+        description TEXT, 
+        time TEXT, 
+        lat REAL, 
+        lng REAL, 
+        status TEXT DEFAULT 'PLANNED', 
+        user TEXT, 
+        inject_code TEXT, 
+        mission_type TEXT
+    )''')
+
+    # 6. Kartlager (Ritningar)
+    c.execute('''CREATE TABLE IF NOT EXISTS layers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, 
+        exercise_id INTEGER, 
+        name TEXT, 
+        type TEXT, 
+        geo_json TEXT, 
+        color TEXT
+    )''')
+
+    # 7. Dokument (Order / ATO)
+    c.execute('''CREATE TABLE IF NOT EXISTS documents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, 
+        exercise_id INTEGER, 
+        title TEXT, 
+        category TEXT, 
+        content TEXT, 
+        author TEXT
+    )''')
+
+    # 8. Användare (Enkel inloggning)
+    c.execute('''CREATE TABLE IF NOT EXISTS users (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, 
+        username TEXT, 
+        password TEXT, 
+        side TEXT, 
+        role TEXT, 
+        creator TEXT
+    )''')
     
-    phases = relationship("PhaseDB", back_populates="exercise")
-    events = relationship("EventDB", back_populates="exercise")
-    units = relationship("UnitDB", back_populates="exercise")
-    objectives = relationship("ObjectiveDB", back_populates="exercise")
-    layers = relationship("LayerDB", back_populates="exercise")
-    documents = relationship("DocumentDB", back_populates="exercise")
-    requirements = relationship("RequirementDB", back_populates="exercise")
+    # Skapa admin-användare om den inte finns
+    c.execute("SELECT * FROM users WHERE username='admin'")
+    if not c.fetchone():
+        c.execute("INSERT INTO users (username, password, side, role) VALUES ('admin', 'password', 'ADMIN', 'CMD')")
 
-class PhaseDB(Base):
-    __tablename__ = "phases"
-    id = Column(Integer, primary_key=True, index=True)
-    exercise_id = Column(Integer, ForeignKey("exercises.id"))
-    name = Column(String)
-    start_date = Column(String)
-    end_date = Column(String)
-    color = Column(String)
-    exercise = relationship("ExerciseDB", back_populates="phases")
+    conn.commit()
+    conn.close()
 
-class RequirementDB(Base):
-    __tablename__ = "requirements"
-    id = Column(Integer, primary_key=True, index=True)
-    exercise_id = Column(Integer, ForeignKey("exercises.id"))
-    
-    category = Column(String)
-    item = Column(String)
-    quantity = Column(Integer)
-    cost = Column(Integer, default=0)
-    
-    cost_center = Column(String, default="GEMENSAM")
-    phase_needed = Column(String, default="ALL")
-    
-    priority = Column(String, default="NORMAL")
-    location = Column(String, default="BASE")
-    justification = Column(String, default="")
-    status = Column(String, default="REQUESTED")
-    
-    exercise = relationship("ExerciseDB", back_populates="requirements")
+# Kör databas-initiering vid start
+init_db()
 
-class UnitDB(Base):
-    __tablename__ = "units"
-    id = Column(Integer, primary_key=True, index=True)
-    exercise_id = Column(Integer, ForeignKey("exercises.id"))
-    name = Column(String)
-    type = Column(String)
-    side = Column(String)
-    callsign = Column(String)
-    status = Column(String, default="GND")
-    pax = Column(Integer, default=0)
-    vehicles = Column(Integer, default=0)
-    exercise = relationship("ExerciseDB", back_populates="units")
-
-class ObjectiveDB(Base):
-    __tablename__ = "objectives"
-    id = Column(Integer, primary_key=True, index=True)
-    exercise_id = Column(Integer, ForeignKey("exercises.id"))
-    code = Column(String)
-    description = Column(String)
-    status = Column(String, default="PENDING")
-    score = Column(Integer, default=0)
-    checklist = Column(JSON, default=[])
-    exercise = relationship("ExerciseDB", back_populates="objectives")
-
-class DocumentDB(Base):
-    __tablename__ = "documents"
-    id = Column(Integer, primary_key=True, index=True)
-    exercise_id = Column(Integer, ForeignKey("exercises.id"))
-    title = Column(String)
-    category = Column(String)
-    content = Column(String)
-    author = Column(String)
-    timestamp = Column(String)
-    exercise = relationship("ExerciseDB", back_populates="documents")
-
-class LayerDB(Base):
-    __tablename__ = "layers"
-    id = Column(Integer, primary_key=True, index=True)
-    exercise_id = Column(Integer, ForeignKey("exercises.id"))
-    name = Column(String)
-    type = Column(String)
-    geo_json = Column(JSON)
-    color = Column(String)
-    exercise = relationship("ExerciseDB", back_populates="layers")
-
-class EventDB(Base):
-    __tablename__ = "events"
-    id = Column(Integer, primary_key=True, index=True)
-    exercise_id = Column(Integer, ForeignKey("exercises.id"))
-    unit_id = Column(Integer, ForeignKey("units.id"), nullable=True)
-    objective_id = Column(Integer, ForeignKey("objectives.id"), nullable=True)
-    
-    inject_code = Column(String, default="")
-    mission_type = Column(String, default="CAP")
-    
-    type = Column(String, default="MAP")
-    trigger_id = Column(Integer, nullable=True)
-    is_locked = Column(Integer, default=0)
-    
-    time = Column(String)
-    title = Column(String)
-    description = Column(String)
-    status = Column(String, default="PLANNED")
-    lat = Column(Float, nullable=True)
-    lng = Column(Float, nullable=True)
-    
-    exercise = relationship("ExerciseDB", back_populates="events")
-
-Base.metadata.create_all(bind=engine)
-
-# --- SEED ---
-def seed_users():
-    db = SessionLocal()
-    if not db.query(UserDB).first():
-        db.add(UserDB(username="admin", password="password", side="ADMIN", role="GODMODE"))
-        db.commit()
-    db.close()
-seed_users()
-
-# --- PYDANTIC SCHEMAS (CLEAN & SAFE) ---
-
-class LoginReq(BaseModel):
-    username: str
-    password: str
-
-class UserCreate(BaseModel):
-    username: str
-    password: str
-    side: str
-    role: str
-    creator: str
-
-class ExerciseCreate(BaseModel):
+# --- DATAMODELLER (Vad frontend skickar till backend) ---
+class ExerciseModel(BaseModel):
     name: str
     type: str
     start_date: str
@@ -191,295 +147,272 @@ class ExerciseCreate(BaseModel):
     fsor_target: int
     budget: int
 
-class UnitCreate(BaseModel):
-    exercise_id: int
-    name: str
-    type: str
-    side: str
-    callsign: str
-
-class ObjectiveCreate(BaseModel): 
-    exercise_id: int
-    code: str
-    description: str
-    checklist: List[dict]
-
-class LayerCreate(BaseModel):
-    exercise_id: int
-    name: str
-    type: str
-    geo_json: dict
-    color: str
-
-class EventCreate(BaseModel): 
-    exercise_id: int
-    unit_id: int
-    objective_id: int
-    type: str
-    trigger_id: int
-    time: str
-    title: str
-    description: str
-    lat: float
-    lng: float
-    user: str
-    inject_code: str = "" 
-    mission_type: str = "CAP"
-
-class ExternalSignal(BaseModel):
-    source_system: str
-    exercise_id: int
-    unit_id: int
-    event_type: str
-    lat: float
-    lng: float
-
-class DocumentCreate(BaseModel):
-    exercise_id: int
-    title: str
-    category: str
-    content: str
-    author: str
-
-# VIKTIGT: Inga semikolon, tydlig ordning. Obligatoriska först.
-class RequirementCreate(BaseModel):
-    exercise_id: int
-    category: str
-    item: str
-    quantity: int
-    # Default values below
-    cost: int = 0
-    priority: str = "NORMAL"
-    location: str = "BASE"
-    justification: str = ""
-    cost_center: str = "GEMENSAM"
-    phase_needed: str = "ALL"
-
-class PhaseCreate(BaseModel):
+class PhaseModel(BaseModel):
     exercise_id: int
     name: str
     start_date: str
     end_date: str
     color: str
 
-# --- HELPERS ---
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+class ReqModel(BaseModel):
+    exercise_id: int
+    category: str
+    item: str
+    quantity: int
+    cost: int
+    priority: str
+    location: str
+    justification: str
+    cost_center: str
+    phase_needed: str
 
-def log_action(db, user, action, details):
-    db.add(AuditDB(username=user, action=action, details=details))
-    db.commit()
+class UnitModel(BaseModel):
+    exercise_id: int
+    name: str
+    callsign: str
+    type: str
+    side: str
 
-# --- ROUTES ---
+class EventModel(BaseModel):
+    exercise_id: int
+    unit_id: int
+    type: str
+    title: str
+    description: str
+    time: str
+    lat: float
+    lng: float
+    user: str
+    inject_code: Optional[str] = ""
+    mission_type: Optional[str] = ""
 
-@app.get("/")
-def root(): return FileResponse('static/index.html')
-@app.get("/mobile")
-def mobile_root(): return FileResponse('static/mobile.html')
-@app.get("/sim")
-def sim_ui(): return FileResponse('static/sim.html', media_type='text/html')
-@app.get("/dashboard")
-def dashboard_ui(): return FileResponse('static/dashboard.html', media_type='text/html')
+class LayerModel(BaseModel):
+    exercise_id: int
+    name: str
+    type: str
+    geo_json: dict  # Tar emot JSON-objekt från Leaflet
+    color: str
 
-@app.post("/login/")
-def login(req: LoginReq, db: Session = Depends(get_db)):
-    u = db.query(UserDB).filter(UserDB.username == req.username, UserDB.password == req.password).first()
-    if not u: raise HTTPException(status_code=401, detail="Fel")
-    return u
+class DocModel(BaseModel):
+    exercise_id: int
+    title: str
+    category: str
+    content: str
+    author: str
 
-@app.post("/users/")
-def create_user(u: UserCreate, db: Session = Depends(get_db)):
-    if db.query(UserDB).filter(UserDB.username == u.username).first(): raise HTTPException(status_code=400, detail="Exists")
-    db.add(UserDB(username=u.username, password=u.password, side=u.side, role=u.role))
-    log_action(db, u.creator, "CREATE_USER", u.username)
-    db.commit()
-    return {"ok":True}
+class LoginModel(BaseModel):
+    username: str
+    password: str
 
-@app.get("/users/")
-def get_users(db: Session = Depends(get_db)): return db.query(UserDB).all()
+# --- API ENDPOINTS (Funktioner) ---
 
-# EXERCISES
+# 1. Övningar
 @app.post("/exercises/")
-def create_ex(ex: ExerciseCreate, db: Session = Depends(get_db)): 
-    db.add(ExerciseDB(name=ex.name, type=ex.type, status="DRAFT", 
-                      start_date=ex.start_date, end_date=ex.end_date,
-                      fsor_capability=ex.fsor_capability, fsor_target=ex.fsor_target, 
-                      budget_allocated=ex.budget))
-    db.commit()
-    return {"ok":True}
+def create_exercise(ex: ExerciseModel):
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("INSERT INTO exercises (name, type, start_date, end_date, fsor_capability, fsor_target, budget, budget_allocated) VALUES (?,?,?,?,?,?,?,?)",
+              (ex.name, ex.type, ex.start_date, ex.end_date, ex.fsor_capability, ex.fsor_target, ex.budget, ex.budget))
+    conn.commit()
+    conn.close()
+    return {"msg": "Exercise created"}
 
 @app.get("/exercises/")
-def get_ex(db: Session = Depends(get_db)): return db.query(ExerciseDB).all()
+def get_exercises():
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    c = conn.cursor()
+    c.execute("SELECT * FROM exercises ORDER BY start_date DESC")
+    rows = c.fetchall()
+    conn.close()
+    return rows
 
+# 2. Faser
 @app.post("/phases/")
-def create_phase(p: PhaseCreate, db: Session = Depends(get_db)):
-    db.add(PhaseDB(exercise_id=p.exercise_id, name=p.name, start_date=p.start_date, end_date=p.end_date, color=p.color))
-    db.commit()
-    return {"ok": True}
+def create_phase(p: PhaseModel):
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("INSERT INTO phases (exercise_id, name, start_date, end_date, color) VALUES (?,?,?,?,?)",
+              (p.exercise_id, p.name, p.start_date, p.end_date, p.color))
+    conn.commit()
+    conn.close()
+    return {"msg": "Phase added"}
 
-@app.get("/phases/{eid}")
-def get_phases(eid: int, db: Session = Depends(get_db)): return db.query(PhaseDB).filter(PhaseDB.exercise_id == eid).all()
+@app.get("/phases/{ex_id}")
+def get_phases(ex_id: int):
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    c = conn.cursor()
+    c.execute("SELECT * FROM phases WHERE exercise_id=?", (ex_id,))
+    rows = c.fetchall()
+    conn.close()
+    return rows
 
-@app.post("/units/")
-def create_unit(u: UnitCreate, db: Session = Depends(get_db)):
-    db.add(UnitDB(exercise_id=u.exercise_id, name=u.name, type=u.type, side=u.side, callsign=u.callsign))
-    db.commit()
-    return {"ok":True}
-
-@app.get("/units/{eid}")
-def get_units(eid: int, db: Session = Depends(get_db)): return db.query(UnitDB).filter(UnitDB.exercise_id == eid).all()
-
-@app.put("/units/{id}")
-def update_unit(id: int, pax: int, vehicles: int, status: str, db: Session = Depends(get_db)):
-    u = db.query(UnitDB).filter(UnitDB.id == id).first()
-    if u: 
-        u.pax=pax
-        u.vehicles=vehicles
-        u.status=status
-        db.commit()
-    return {"ok": True}
-
-# REQUIREMENTS (SOR)
+# 3. Logistik (SOR)
 @app.post("/requirements/")
-def create_req(r: RequirementCreate, db: Session = Depends(get_db)):
-    db.add(RequirementDB(
-        exercise_id=r.exercise_id, category=r.category, item=r.item, 
-        quantity=r.quantity, cost=r.cost, priority=r.priority, 
-        location=r.location, justification=r.justification,
-        cost_center=r.cost_center, phase_needed=r.phase_needed
-    ))
-    db.commit()
-    return {"ok": True}
+def add_req(r: ReqModel):
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("INSERT INTO requirements (exercise_id, category, item, quantity, cost, priority, location, justification, cost_center, phase_needed) VALUES (?,?,?,?,?,?,?,?,?,?)",
+              (r.exercise_id, r.category, r.item, r.quantity, r.cost, r.priority, r.location, r.justification, r.cost_center, r.phase_needed))
+    conn.commit()
+    conn.close()
+    return {"msg": "Req added"}
 
-@app.get("/requirements/{eid}")
-def get_reqs(eid: int, db: Session = Depends(get_db)):
-    return db.query(RequirementDB).filter(RequirementDB.exercise_id == eid).all()
+@app.get("/requirements/{ex_id}")
+def get_reqs(ex_id: int):
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    c = conn.cursor()
+    c.execute("SELECT * FROM requirements WHERE exercise_id=?", (ex_id,))
+    rows = c.fetchall()
+    conn.close()
+    return rows
 
-@app.put("/requirements/{id}/status")
-def update_req_status(id: int, status: str, db: Session = Depends(get_db)):
-    r = db.query(RequirementDB).filter(RequirementDB.id == id).first()
-    if r: r.status = status; db.commit()
-    return {"ok": True}
+@app.delete("/requirements/{req_id}")
+def delete_req(req_id: int):
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("DELETE FROM requirements WHERE id=?", (req_id,))
+    conn.commit()
+    conn.close()
+    return {"msg": "Deleted"}
 
-@app.delete("/requirements/{id}")
-def delete_req(id: int, db: Session = Depends(get_db)):
-    db.query(RequirementDB).filter(RequirementDB.id == id).delete()
-    db.commit()
-    return {"ok": True}
+# 4. Förband (Units) & Manning
+@app.post("/units/")
+def add_unit(u: UnitModel):
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("INSERT INTO units (exercise_id, name, callsign, type, side) VALUES (?,?,?,?,?)",
+              (u.exercise_id, u.name, u.callsign, u.type, u.side))
+    conn.commit()
+    conn.close()
+    return {"msg": "Unit added"}
 
-# STANDARD
-@app.post("/objectives/")
-def create_obj(o: ObjectiveCreate, db: Session = Depends(get_db)):
-    db.add(ObjectiveDB(exercise_id=o.exercise_id, code=o.code, description=o.description, checklist=o.checklist))
-    db.commit()
-    return {"ok":True}
+@app.get("/units/{ex_id}")
+def get_units(ex_id: int):
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    c = conn.cursor()
+    c.execute("SELECT * FROM units WHERE exercise_id=?", (ex_id,))
+    rows = c.fetchall()
+    conn.close()
+    return rows
 
-@app.get("/objectives/{eid}")
-def get_objs(eid: int, db: Session = Depends(get_db)): return db.query(ObjectiveDB).filter(ObjectiveDB.exercise_id == eid).all()
+@app.put("/units/{unit_id}")
+def update_unit(unit_id: int, pax: int, vehicles: int, status: str):
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("UPDATE units SET pax=?, vehicles=?, status=? WHERE id=?", (pax, vehicles, status, unit_id))
+    conn.commit()
+    conn.close()
+    return {"msg": "Updated"}
 
-@app.put("/objectives/{id}/evaluate")
-def eval_obj(id: int, score: int, db: Session = Depends(get_db)):
-    o = db.query(ObjectiveDB).filter(ObjectiveDB.id==id).first()
-    o.score=score
-    o.status="PASSED" if score>=50 else "FAILED"
-    db.commit()
-    return {"ok":True}
-
-@app.post("/layers/")
-def create_lay(l: LayerCreate, db: Session = Depends(get_db)):
-    db.add(LayerDB(exercise_id=l.exercise_id, name=l.name, type=l.type, geo_json=l.geo_json, color=l.color))
-    db.commit()
-    return {"ok":True}
-
-@app.get("/layers/{eid}")
-def get_lay(eid: int, db: Session = Depends(get_db)): return db.query(LayerDB).filter(LayerDB.exercise_id == eid).all()
-
-@app.post("/documents/")
-def create_doc(d: DocumentCreate, db: Session = Depends(get_db)):
-    db.add(DocumentDB(exercise_id=d.exercise_id, title=d.title, category=d.category, content=d.content, author=d.author, timestamp=datetime.datetime.now().isoformat()))
-    db.commit()
-    return {"ok": True}
-
-@app.get("/documents/{eid}")
-def get_docs(eid: int, db: Session = Depends(get_db)): return db.query(DocumentDB).filter(DocumentDB.exercise_id == eid).order_by(DocumentDB.id.desc()).all()
-
-# EVENTS
+# 5. Händelser (MEL)
 @app.post("/events/")
-def create_evt(evt: EventCreate, db: Session = Depends(get_db)):
-    l = 1 if evt.trigger_id > 0 else 0
-    o = evt.objective_id if evt.objective_id != 0 else None
+def add_event(e: EventModel):
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("INSERT INTO events (exercise_id, unit_id, type, title, description, time, lat, lng, user, inject_code, mission_type) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+              (e.exercise_id, e.unit_id, e.type, e.title, e.description, e.time, e.lat, e.lng, e.user, e.inject_code, e.mission_type))
+    conn.commit()
+    conn.close()
+    return {"msg": "Event added"}
+
+@app.get("/events/{ex_id}")
+def get_events(ex_id: int):
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    c = conn.cursor()
+    c.execute("SELECT * FROM events WHERE exercise_id=?", (ex_id,))
+    rows = c.fetchall()
+    conn.close()
+    return rows
+
+@app.put("/events/{evt_id}/status")
+def update_event_status(evt_id: int, status: str, user: str):
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("UPDATE events SET status=? WHERE id=?", (status, evt_id))
+    conn.commit()
+    conn.close()
+    return {"msg": "Status updated"}
+
+# 6. Kartlager
+@app.post("/layers/")
+def add_layer(l: LayerModel):
+    import json
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    # Spara GeoJSON som textsträng
+    c.execute("INSERT INTO layers (exercise_id, name, type, geo_json, color) VALUES (?,?,?,?,?)",
+              (l.exercise_id, l.name, l.type, json.dumps(l.geo_json), l.color))
+    conn.commit()
+    conn.close()
+    return {"msg": "Layer saved"}
+
+@app.get("/layers/{ex_id}")
+def get_layers(ex_id: int):
+    import json
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    c = conn.cursor()
+    c.execute("SELECT * FROM layers WHERE exercise_id=?", (ex_id,))
+    rows = c.fetchall()
+    conn.close()
     
-    st = "PLANNED" if evt.inject_code else "ACTIVE"
-    if evt.type == "MAP" and not evt.inject_code: st = "ACTIVE"
-    
-    ex = db.query(ExerciseDB).filter(ExerciseDB.id == evt.exercise_id).first()
-    if ex and evt.mission_type: ex.fsor_current += 1
-    
-    db.add(EventDB(
-        exercise_id=evt.exercise_id, unit_id=evt.unit_id, objective_id=o,
-        inject_code=evt.inject_code, mission_type=evt.mission_type,
-        type=evt.type, trigger_id=evt.trigger_id if evt.trigger_id>0 else None,
-        is_locked=l, time=evt.time, title=evt.title, description=evt.description,
-        lat=evt.lat, lng=evt.lng, status=st
-    ))
-    log_action(db, evt.user, "CREATE_EVENT", evt.title)
-    db.commit()
-    return {"ok":True}
+    # Konvertera tillbaka text till JSON för frontend
+    clean_rows = []
+    for row in rows:
+        r = dict(row)
+        r['geo_json'] = json.loads(r['geo_json'])
+        clean_rows.append(r)
+    return clean_rows
 
-@app.get("/events/{eid}")
-def get_evts(eid: int, db: Session = Depends(get_db)): return db.query(EventDB).filter(EventDB.exercise_id == eid).all()
+# 7. Dokument
+@app.post("/documents/")
+def add_doc(d: DocModel):
+    conn = sqlite3.connect(DB_FILE)
+    c = conn.cursor()
+    c.execute("INSERT INTO documents (exercise_id, title, category, content, author) VALUES (?,?,?,?,?)",
+              (d.exercise_id, d.title, d.category, d.content, d.author))
+    conn.commit()
+    conn.close()
+    return {"msg": "Doc saved"}
 
-@app.put("/events/{id}/status")
-def upd_evt(id: int, status: str, user: str, db: Session = Depends(get_db)):
-    e=db.query(EventDB).filter(EventDB.id==id).first()
-    if not e: return {"error":"404"}
-    e.status=status
-    log_action(db, user, "STATUS", f"{id}->{status}")
-    unl=[]
-    if status=="DONE": 
-        for c in db.query(EventDB).filter(EventDB.trigger_id==id).all():
-            c.is_locked=0
-            unl.append(c.title)
-    db.commit()
-    return {"ok":True, "unlocked":unl}
+@app.get("/documents/{ex_id}")
+def get_docs(ex_id: int):
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    c = conn.cursor()
+    c.execute("SELECT * FROM documents WHERE exercise_id=?", (ex_id,))
+    rows = c.fetchall()
+    conn.close()
+    return rows
 
-@app.delete("/events/{id}")
-def del_evt(id: int, user: str, db: Session = Depends(get_db)):
-    db.query(EventDB).filter(EventDB.id==id).delete()
-    log_action(db, user, "DELETE", str(id))
-    db.commit()
-    return {"ok":True}
+# 8. Login
+@app.post("/login/")
+def login(creds: LoginModel):
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    c = conn.cursor()
+    c.execute("SELECT * FROM users WHERE username=? AND password=?", (creds.username, creds.password))
+    user = c.fetchone()
+    conn.close()
+    if user:
+        return user
+    raise HTTPException(status_code=401, detail="Bad credentials")
 
-@app.post("/api/integration/")
-def ext_inj(s: ExternalSignal, x_api_key: str = Header(None), db: Session = Depends(get_db)):
-    if x_api_key != API_SECRET: raise HTTPException(403)
-    t=f"AUTO: {s.source_system}"; st="ACTIVE"
-    if s.event_type=="DESTROYED": t="❌ UNIT DESTROYED"; st="DONE"
-    elif s.event_type=="MOVEMENT": t="📍 GPS TRACK"
-    db.add(EventDB(exercise_id=s.exercise_id, unit_id=s.unit_id, type="MAP", time=datetime.datetime.now().isoformat(), title=t, description="Sim", lat=s.lat, lng=s.lng, status=st, is_locked=0))
-    db.commit()
-    return {"status":"ok"}
+# --- STATIC FILES ---
+# Detta gör att vi kan visa index.html när man går till startsidan
+if os.path.exists("static"):
+    app.mount("/static", StaticFiles(directory="static"), name="static")
 
-@app.post("/sync/")
-def sync(evs: List[EventCreate], db: Session = Depends(get_db)):
-    for e in evs: db.add(EventDB(exercise_id=e.exercise_id, unit_id=e.unit_id, type="MAP", is_locked=0, time=e.time, title=e.title, description=e.description, lat=e.lat, lng=e.lng))
-    db.commit()
-    return {"synced":len(evs)}
+@app.get("/")
+async def read_root():
+    return FileResponse('static/index.html')
 
-@app.get("/api/stats/{eid}")
-def stats(eid: int, db: Session = Depends(get_db)):
-    es=db.query(EventDB).filter(EventDB.exercise_id==eid).all()
-    os=db.query(ObjectiveDB).filter(ObjectiveDB.exercise_id==eid).all()
-    ost={"passed":0,"failed":0,"pending":0,"total":len(os)}
-    for o in os: ost[o.status.lower() if o.status!="PENDING" else "pending"]+=1
-    tl={}
-    for e in es: 
-        if e.time: k=e.time.split(":")[0].replace("T"," ")+":00"; tl[k]=tl.get(k,0)+1
-    return {"objectives":ost, "timeline_labels":list(tl.keys()), "timeline_values":list(tl.values()), "heatmap":[[e.lat,e.lng] for e in es if e.lat and e.lng], "total_events":len(es)}
-
-@app.get("/logs/")
-def logs(db: Session = Depends(get_db)): return db.query(AuditDB).order_by(AuditDB.timestamp.desc()).limit(50).all()
+# För Render: Kör appen om filen körs direkt (bra för lokal testning också)
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
