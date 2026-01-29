@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+    <meta charset="UTF-8">
+    <title>EXONAUT v44.0 (EXPORT & DOCS)</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.css" />
+    <link href="https://unpkg.com/vis-timeline@7.7.2/styles/vis-timeline-graph2d.min.css" rel="stylesheet" />
+    
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.draw/1.0.4/leaflet.draw.js"></script>
+    <script src="https://unpkg.com/vis-timeline@7.7.2/standalone/umd/vis-timeline-graph2d.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/milsymbol@2.0.0/dist/milsymbol.js"></script>
+
+    <style>
+        /* --- DESIGN: LJUST KONTORS-TEMA --- */
+        :root { 
+            --bg: #f4f6f8; --panel: #ffffff; --text: #1c1e21; --border: #ccc; 
+            --accent: #0056b3; --header: #002b5e;
+            /* Knappfärger */
+            --btn-black: #212529; 
+            --btn-gray: #495057; 
+            --btn-red: #c92a2a; 
+            --btn-green: #218838;
+            --btn-export: #e67e22; /* Orange för export */
+        }
+
+        body, html { margin:0; padding:0; height:100%; font-family:'Segoe UI', sans-serif; background:var(--bg); color:var(--text); overflow:hidden; }
+        
+        /* Huvudlayout för vyer */
+        .view { display:none; height:100vh; width:100vw; flex-direction:column; } 
+        .view.active { display:flex; }
+        .wrapper { display:flex; height:100%; width:100%; }
+        
+        /* Header och Toolbar */
+        .mtep-header { display:flex; justify-content:space-between; align-items:center; background: var(--header); color: white; padding: 15px 20px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+        .mtep-title { font-size:1.5em; font-weight:bold; letter-spacing:1px; }
+        
+        .mtep-container { flex:1; padding:20px; overflow-y:auto; display:flex; flex-direction:column; }
+
+        .mtep-toolbar { display:flex; gap:10px; background:var(--panel); padding:15px; border-radius:4px; align-items:center; margin: 20px 0; border:1px solid var(--border); box-shadow: 0 2px 5px rgba(0,0,0,0.05); }
+        .selected-info { font-weight:bold; font-size:1.1em; color:var(--accent); margin-right:20px; padding-right:20px; border-right:2px solid #eee; }
+
+        /* Generell knapp-design */
+        button { background: var(--btn-gray); color: white; font-weight:bold; border:none; cursor:pointer; padding: 10px 15px; border-radius: 4px; transition:0.2s; }
+        button:hover { filter:brightness(1.2); transform:translateY(-1px); }
+        .btn-black { background: var(--btn-black); }
+        .btn-red { background: var(--btn-red); }
+        .btn-green { background: var(--btn-green); }
+        .btn-export { background: var(--btn-export); }
+
+        /* Tidslinje-utseende */
+        #mtep-timeline { width: 100%; height: 50vh; min-height: 400px; border: 1px solid #999; background: #ffffff; display:block; }
+        .vis-text { color: #000000 !important; font-weight: 500; } 
+        .vis-time-axis .vis-grid.vis-minor { border-color: #eee; }
+        .vis-time-axis .vis-grid.vis-major { border-color: #ccc; }
+        .vis-item { border-radius: 3px; font-size: 12px; font-weight: bold; border:none; box-shadow: 1px 1px 3px rgba(0,0,0,0.3); }
+        /* Färger för övningstyper */
+        .vis-item.type-LIVEX { background-color: #28a745; color: white; }
+        .vis-item.type-CPX { background-color: #007bff; color: white; }
+        .vis-item.type-CAX { background-color: #6f42c1; color: white; }
+
+        /* Vänster meny (Karta) */
+        .sidebar-left { width:60px; background:var(--header); display:flex; flex-direction:column; align-items:center; z-index:2000; border-right:1px solid #000; }
+        .nav-icon { width:40px; height:40px; margin:15px 0; border-radius:8px; cursor:pointer; display:flex; align-items:center; justify-content:center; font-size:1.4em; color:rgba(255,255,255,0.7); transition:0.2s; }
+        .nav-icon:hover { color:#fff; background:rgba(255,255,255,0.1); }
+        
+        /* Kart-layout */
+        .main { flex:1; display:flex; flex-direction:column; position:relative; }
+        #map { flex:2; background:#e9ecef; }
+        #c2-timeline { flex:1; height:30%; background:#fff; border-top:2px solid var(--accent); }
+        
+        /* Höger panel (Inbox/Order) */
+        .sidebar-right { width:350px; background:#fff; border-left:1px solid var(--border); display:flex; flex-direction:column; z-index:1500; transition:0.3s; }
+        .sidebar-right.closed { width:0; overflow:hidden; border:none; }
+        
+        .tab-header { display:flex; border-bottom:1px solid var(--border); background:#f8f9fa; }
+        .tab { flex:1; text-align:center; padding:15px; cursor:pointer; font-weight:bold; color:#666; border-bottom:3px solid transparent; }
+        .tab.active { border-bottom:3px solid var(--accent); color:#000; background:#fff; }
+        .tab-content { flex:1; overflow-y:auto; padding:15px; display:none; background:#fff; } 
+        .tab-content.active { display:block; }
+
+        .msg-card { background:#fff; padding:15px; margin-bottom:10px; border:1px solid #ddd; border-left:4px solid #333; border-radius:4px; box-shadow:0 2px 5px rgba(0,0,0,0.05); }
+        .doc-item { padding:10px; border-bottom:1px solid #eee; cursor:pointer; } .doc-item:hover { background:#f1f1f1; }
+
+        /* Popup-fönster (Overlays) */
+        .overlay { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); width:800px; background:#fff; padding:30px; border:1px solid #999; box-shadow:0 20px 80px rgba(0,0,0,0.4); z-index:9999; display:none; max-height:90vh; overflow-y:auto; }
+        
+        /* Formulär och Tabeller */
+        .create-box { background:var(--panel); padding:20px; border:1px solid var(--border); border-radius:4px; margin-bottom:20px; }
+        input, select { padding:10px; border:1px solid #ccc; border-radius:4px; background:#fff; color:#000; }
+        table { width:100%; border-collapse:collapse; margin-top:10px; font-size:0.9em; }
+        th { text-align:left; background:#343a40; color:white; padding:10px; }
+        td { padding:10px; border-bottom:1px solid #eee; vertical-align: middle;}
+
+        /* Budget Dashboard */
+        .fsor-display { display:flex; gap:20px; background:var(--panel); padding:20px; border:1px solid var(--border); margin-bottom:20px; }
+        .bar-container { width:100%; background:#e9ecef; height:25px; margin-top:5px; border-radius:4px; overflow:hidden; }
+        .bar { height:100%; background:var(--accent); width:0%; text-align:center; color:white; font-size:0.9em; line-height:25px; font-weight:bold; }
+        
+        .login-screen { position:fixed; top:0; left:0; width:100%; height:100%; background:#e9ecef; z-index:10000; display:flex; justify-content:center; align-items:center; flex-direction:column; }
+    </style>
+</head>
+<body>
+
+<div id="login-screen" class="login-screen">
+    <h1 style="color:var(--header); font-size:3em; margin-bottom:20px;">EXONAUT J7/J8</h1>
+    <div style="background:white; padding:40px; border-radius:8px; box-shadow:0 5px 20px rgba(0,0,0,0.1); width:300px; text-align:center;">
+        <input id="login-user" placeholder="Användare" value="admin" style="width:100%; margin-bottom:10px;"><br>
+        <input id="login-pass" type="password" placeholder="Lösenord" value="password" style="width:100%; margin-bottom:20px;"><br>
+        <button onclick="doLogin()" style="width:100%; padding:15px; font-size:1.1em; background:black; color:white;">LOGGA IN</button>
+    </div>
+</div>
+
+<div id="view-planner" class="view active">
+    <div class="mtep-header"><div class="mtep-title">MTEP & RESURSPLANERING</div><div id="user-display"></div></div>
+    <div class="mtep-container">
+        
+        <div class="mtep-toolbar">
+            <div style="display:flex; flex-direction:column;"><span style="font-size:0.8em; color:#666;">AKTIV ÖVNING:</span><div id="selected-ex-name" class="selected-info">INGEN VALD</div></div>
+            <div style="flex:1;"></div>
+            
+            <button onclick="zoomToFit()" class="btn-gray">🔍 ÅTERSTÄLL ZOOM</button>
+            <button onclick="openPhases()" class="btn-gray">📅 FASER</button>
+            <button onclick="openLogistics()" class="btn-black">📋 SOR & BUDGET</button>
+            <button onclick="openManning()" class="btn-black">👥 DELTAGARE</button>
+            
+            <button onclick="exportToExcel()" class="btn-export">📤 EXPORT (EXCEL)</button>
+            
+            <button onclick="goToMap()" style="background:#28a745;">🗺️ GÅ TILL KARTAN</button>
+        </div>
+
+        <div id="fsor-display" class="fsor-display" style="display:none;">
+            <div style="flex:1;"><h3 style="margin-top:0;">BUDGET (J8)</h3><div class="bar-container"><div id="budget-bar" class="bar">0%</div></div><div style="margin-top:5px;">Spenderat: <b><span id="budget-spent">0</span></b> / <span id="budget-total">0</span> kr</div></div>
+            <div style="flex:1; border-left:1px solid #ccc; padding-left:20px;"><h3 style="margin-top:0;">LOGISTIKLÄGE</h3><div id="sor-status-text" style="font-size:1.5em; font-weight:bold; color:orange;">INVÄNTAR DATA</div><div class="bar-container"><div id="log-bar" class="bar">0%</div></div></div>
+        </div>
+
+        <div class="create-box">
+            <div style="display:flex; flex-direction:column; width:100%; gap:10px;">
+                <h3 style="margin:0; color:#555;">SKAPA NY ÖVNING</h3>
+                <div style="display:flex; gap:10px;">
+                    <input id="new-ex-name" placeholder="Namn (t.ex. AURORA 26)" style="flex:2;">
+                    <select id="new-ex-type" style="flex:1;"><option value="LIVEX">LIVEX</option><option value="CPX">CPX</option><option value="CAX">CAX</option></select>
+                    <input id="new-ex-budget" type="number" placeholder="Budget (kr)" style="flex:1;">
+                </div>
+                <div style="display:flex; gap:10px;">
+                    <input type="date" id="new-ex-start" title="Startdatum" style="flex:1;">
+                    <input type="date" id="new-ex-end" title="Slutdatum" style="flex:1;">
+                    <select id="new-ex-cap" style="flex:1;"><option value="LUFTFÖRSVAR">LUFTFÖRSVAR</option><option value="MARKUNDERSTÖD">MARKUNDERSTÖD</option></select>
+                    <input id="new-ex-target" type="number" placeholder="Mål (Antal)" style="flex:0.5;">
+                    <button onclick="createMTEPExercise()" style="width:200px;" class="btn-black">SPARA & BOKA</button>
+                </div>
+            </div>
+        </div>
+        
+        <div id="mtep-timeline"></div>
+    </div>
+</div>
+
+<div id="view-c2" class="view">
+    <div class="wrapper">
+        <div class="sidebar-left">
+            <div class="nav-icon" onclick="goBack()" title="Tillbaka" style="margin-bottom:auto;">🔙</div>
+            <div class="nav-icon" onclick="switchView('view-mel')" title="ATO / MEL Manager">📅</div>
+            <div class="nav-icon" onclick="toggleOverlay('orbat')" title="ORBAT">✈️</div>
+            <div class="nav-icon" onclick="toggleOverlay('inject')" title="Inspel">⚡</div>
+            <div class="nav-icon" onclick="toggleRightPanel()" title="Meny">☰</div>
+        </div>
+        <div class="main">
+            <div style="height:40px; background:#fff; border-bottom:1px solid #ccc; display:flex; align-items:center; padding:0 20px; justify-content:space-between;">
+                <span id="active-op-title" style="font-weight:bold; color:var(--accent)">OPERATION MAP</span>
+                <span style="color:#28a745; font-weight:bold;">● LIVE FEED</span>
+            </div>
+            <div id="map"></div>
+            <div id="c2-timeline"></div>
+        </div>
+        <div class="sidebar-right" id="right-panel">
+            <div class="tab-header"><div class="tab active" onclick="switchTab('inbox')">INBOX</div><div class="tab" onclick="switchTab('docs')">ORDER</div></div>
+            <div id="tab-inbox" class="tab-content active"><div id="inbox-list"><i>Inga händelser än.</i></div></div>
+            <div id="tab-docs" class="tab-content"><button onclick="toggleOverlay('doc-create')" class="btn-black" style="width:100%; margin-bottom:10px;">+ NY ORDER</button><div id="doc-list"></div></div>
+        </div>
+    </div>
+</div>
+
+<div id="view-mel" class="view">
+    <div class="wrapper">
+        <div class="sidebar-left"><div class="nav-icon" onclick="goToMap()" title="Tillbaka">🗺️</div></div>
+        <div class="mtep-container">
+            <div class="mtep-header"><div class="mtep-title">ATO & MEL MANAGER</div></div>
+            <div class="create-box" style="display:flex; gap:10px;">
+                <input id="mel-code" placeholder="ATO ID" style="width:100px;">
+                <input type="datetime-local" id="mel-time">
+                <select id="mel-unit" style="flex:1;"><option>Välj förband...</option></select>
+                <select id="mel-mission" style="width:150px;"><option value="CAP">CAP</option><option value="CAS">CAS</option></select>
+                <input id="mel-title" placeholder="Uppdrag / Händelse" style="flex:2;">
+                <button onclick="createMELEvent()" class="btn-black">LÄGG TILL</button>
+            </div>
+            <table class="mel-table">
+                <thead><tr><th>TID</th><th>ATO ID</th><th>FÖRBAND</th><th>UPPDRAG</th><th>HÄNDELSE</th><th>STATUS</th><th>ÅTGÄRD</th></tr></thead>
+                <tbody id="mel-list-body"></tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<div id="panel-phases" class="overlay" style="width:600px;">
+    <h2>PLANERINGSFAS</h2><hr>
+    <select id="phase-type" style="width:100%; margin-bottom:10px; padding:10px;"><option value="IPC">IPC (Initial)</option><option value="MPC">MPC (Main)</option><option value="FPC">FPC (Final)</option><option value="EXEC">EXECUTION</option></select>
+    <div style="display:flex; gap:10px; margin-bottom:20px;"><div style="flex:1"><label>Start:</label><input type="date" id="phase-start" style="width:100%"></div><div style="flex:1"><label>Slut:</label><input type="date" id="phase-end" style="width:100%"></div></div>
+    <div style="display:flex; gap:10px;"><button onclick="addPhase()" style="flex:1;" class="btn-black">LÄGG TILL</button><button onclick="closeOverlays()" style="flex:1;" class="btn-gray">AVBRYT</button></div>
+</div>
+
+<div id="panel-logistics" class="overlay">
+    <div style="display:flex; justify-content:space-between; align-items:center;"><h2 style="margin:0;">LOGISTIK (SOR)</h2><div style="background:#e9ecef; padding:5px 15px; border-radius:4px;"><b>KVAR: </b><span id="modal-budget-left" style="color:var(--accent);">0</span> kr</div></div><hr>
+    <div class="create-box" style="flex-direction:column; align-items:stretch; background:#f8f9fa;">
+        <div style="display:flex; gap:10px; margin-bottom:10px;">
+            <select id="req-cat" onchange="updateItems()" style="flex:1;"><option value="FUEL">DRIVMEDEL</option><option value="AMMO">AMMUNITION</option><option value="FOOD">LIVSMEDEL</option><option value="INFRA">INFRASTRUKTUR</option><option value="TRANSPORT">TRANSPORT</option><option value="CIS">SAMBAND</option></select>
+            <select id="req-center" style="flex:1;"><option value="GEMENSAM">GEMENSAM</option><option value="F7">F7 SÅTENÄS</option><option value="F17">F17 RONNEBY</option><option value="F21">F21 LULEÅ</option><option value="HKV">HKV</option><option value="FM LOG">FM LOG</option></select>
+            <select id="req-phase" style="flex:1;"><option value="ALL">HELA ÖVN</option><option value="EXEC">GENOMFÖRANDE</option></select>
+        </div>
+        <div style="display:flex; gap:5px;">
+            <input list="item-list" id="req-item" placeholder="Artikel" style="flex:2;" onchange="updateCost()"><datalist id="item-list"></datalist>
+            <input id="req-qty" type="number" placeholder="Antal" style="flex:0.5;"><input id="req-cost" type="number" placeholder="Pris" style="flex:0.5;"><input id="req-loc" placeholder="Plats" style="flex:1;">
+            <select id="req-prio" style="width:100px; color:red; font-weight:bold;"><option value="CRITICAL">SKALL</option><option value="NORMAL">BÖR</option></select>
+        </div>
+        <button onclick="addReq()" style="width:100%; margin-top:10px;" class="btn-black">LÄGG TILL RAD</button>
+    </div>
+    <div style="max-height:350px; overflow-y:auto; border:1px solid #ccc;"><table class="req-table"><thead><tr><th>KST</th><th>FAS</th><th>ARTIKEL</th><th>ANTAL</th><th>PRIS</th><th>SUMMA</th><th>PLATS</th><th>STATUS</th><th></th></tr></thead><tbody id="req-body"></tbody></table></div>
+    <button onclick="closeOverlays()" class="btn-gray" style="margin-top:20px; width:100%;">STÄNG</button>
+</div>
+
+<div id="panel-manning" class="overlay" style="width:800px;">
+    <div style="display:flex; justify-content:space-between;">
+        <h2>DELTAGARE & RESURSER</h2>
+        <button onclick="toggleOverlay('orbat')" class="btn-black" style="font-size:0.8em;">+ LÄGG TILL FÖRBAND</button>
+    </div>
+    <hr>
+    <table class="manning-table">
+        <thead><tr><th>FÖRBAND</th><th>PAX</th><th>FORDON</th><th>STATUS</th><th>ÅTGÄRD</th></tr></thead>
+        <tbody id="manning-list-body"></tbody>
+    </table>
+    <div style="text-align:right; margin-top:10px; font-weight:bold;">TOTALT PAX: <span id="manning-total">0</span></div>
+    <button onclick="closeOverlays()" class="btn-gray" style="margin-top:20px; width:100%;">STÄNG</button>
+</div>
+
+<div id="panel-orbat" class="overlay">
+    <h2>LÄGG TILL FÖRBAND (ORBAT)</h2><hr>
+    <div style="display:flex; gap:5px;">
+        <input id="unit-name" placeholder="Namn (ex. 71. Div)">
+        <input id="unit-callsign" placeholder="Callsign">
+        <select id="unit-side"><option value="BLUE">BLÅ</option><option value="RED">RÖD</option></select>
+        <input id="unit-type" placeholder="Typ (t.ex. JAS 39E)"> 
+    </div>
+    <button onclick="createUnit()" class="btn-black" style="width:100%; margin-top:10px;">LÄGG TILL PÅ KARTA</button>
+    <button onclick="closeOverlays()" class="btn-gray" style="width:100%; margin-top:5px;">STÄNG</button>
+</div>
+
+<div id="panel-inject" class="overlay">
+    <h2>SKAPA NYTT INSPEL (MEL)</h2><hr>
+    <label>Tidpunkt:</label><input type="datetime-local" id="evt-time" style="width:100%; margin-bottom:10px;">
+    <label>Typ:</label><select id="evt-type" style="width:100%; margin-bottom:10px;"><option value="MAP">Karthändelse</option><option value="NEWS">Nyhetsinspel</option></select>
+    <label>Kopplat Förband:</label><select id="evt-unit" style="width:100%; margin-bottom:10px;"></select>
+    <input id="evt-title" placeholder="Rubrik" style="width:100%; margin-bottom:5px;">
+    <textarea id="evt-desc" placeholder="Beskrivning..." style="width:100%; height:100px; padding:10px;"></textarea>
+    <button onclick="submitEvent()" class="btn-black" style="width:100%; margin-top:10px;">SKICKA INSPEL</button>
+    <button onclick="closeOverlays()" class="btn-gray" style="width:100%; margin-top:5px;">AVBRYT</button>
+</div>
+
+<div id="panel-doc-create" class="overlay">
+    <h2>PUBLICERA ORDER (ATO/ACO)</h2><hr>
+    <select id="doc-cat" style="width:100%; margin-bottom:10px;"><option value="ATO">ATO (Air Tasking Order)</option><option value="ACO">ACO (Airspace Control)</option><option value="SPINS">SPINS</option></select>
+    <input id="doc-title" placeholder="Titel" style="width:100%; margin-bottom:10px;">
+    <textarea id="doc-content" rows="10" style="width:100%; padding:10px; border:1px solid #ccc;"></textarea>
+    <button onclick="createDocument()" class="btn-black" style="width:100%; margin-top:10px;">PUBLICERA</button>
+    <button onclick="closeOverlays()" class="btn-gray" style="width:100%; margin-top:5px;">AVBRYT</button>
+</div>
+
+<script>
+    // --- VARIABLER ---
+    let currentExId=null, timeline=null, map=null, c2Timeline=null;
+    let items=new vis.DataSet([]), groups=new vis.DataSet([]), c2Data=new vis.DataSet([]), c2Groups=new vis.DataSet([]);
+    let allUnits=[], allEvents=[], allDocs=[], currentUser=null, currentBudget=0;
+    let isDrawing=false, selectedLat=0, selectedLng=0;
+
+    // --- KATALOG (SOR) ---
+    const catalog = {'FUEL':[{name:'Jet A1',cost:15},{name:'Diesel',cost:22}],'AMMO':[{name:'5.56mm',cost:3500},{name:'Robot 98',cost:4500000}],'FOOD':[{name:'Ration Pack',cost:450}],'INFRA':[{name:'Tält 12',cost:5000}],'TRANSPORT':[{name:'Hyrbil',cost:1500}],'CIS':[{name:'Rakel',cost:200}]};
+
+    // --- LOGIN ---
+    async function doLogin(){
+        const u=val('login-user'), p=val('login-pass');
+        const r=await fetch('/login/',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:u,password:p})});
+        if(r.ok){
+            currentUser=await r.json();
+            document.getElementById('login-screen').style.display='none';
+            document.getElementById('user-display').innerHTML = `<b>${currentUser.username}</b>`;
+            setTimeout(initMTEP, 500);
+        } else alert("Fel inloggning");
+    }
+
+    // --- STARTA MTEP ---
+    function initMTEP(){
+        const container = document.getElementById('mtep-timeline');
+        if(!container) return;
+        timeline = new vis.Timeline(container, items, groups, {stack:false, start:new Date(2024,0,1), end:new Date(2028,11,31), margin:{item:10}, height:'100%', orientation:'top'});
+        timeline.on('select', p=>{ if(p.items.length){ const i=items.get(p.items[0]); let id=i.exId||(String(i.id).startsWith('main-')?i.id.replace('main-',''):i.id); selectExercise(parseInt(id)); }});
+        loadExercises(); updateItems();
+    }
+
+    async function selectExercise(id){
+        currentExId=id; document.getElementById('selected-ex-name').innerText=`ÖVNING ID: ${id}`;
+        const r=await fetch('/exercises/'); const list=await r.json(); const ex=list.find(e=>e.id==id);
+        if(ex){
+            document.getElementById('selected-ex-name').innerText=ex.name;
+            document.getElementById('fsor-display').style.display='flex';
+            currentBudget=ex.budget_allocated||0;
+            document.getElementById('budget-total').innerText=currentBudget.toLocaleString();
+            loadReqs();
+        }
+    }
+
+    // --- C2 KARTA ---
+    function goToMap(){
+        if(!currentExId) return alert("Välj övning!");
+        switchView('view-c2');
+        document.getElementById('active-op-title').innerText = document.getElementById('selected-ex-name').innerText;
+        if(!map) initMap();
+        setTimeout(()=>{ map.invalidateSize(); refreshC2(); }, 200);
+    }
+
+    function initMap(){
+        map = L.map('map').setView([58.4, 13.8], 9);
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png').addTo(map);
+        let drawnItems = new L.FeatureGroup(); map.addLayer(drawnItems);
+        let drawControl = new L.Control.Draw({edit:{featureGroup:drawnItems}}); map.addControl(drawControl);
+        
+        map.on(L.Draw.Event.CREATED, e => {
+            const layer = e.layer;
+            const name = prompt("Namn på zon/objekt:");
+            if(name) post('/layers/', {exercise_id:currentExId, name:name, type:'POLY', geo_json:layer.toGeoJSON(), color:'#3388ff'}).then(refreshC2);
+        });
+        
+        map.on('click', e => { if(!isDrawing){ selectedLat=e.latlng.lat; selectedLng=e.latlng.lng; } });
+        c2Timeline = new vis.Timeline(document.getElementById('c2-timeline'), c2Data, c2Groups, {groupOrder:'id', stack:true, height:'100%'});
+        c2Timeline.on('select', p=>{ if(p.items.length){ const i=c2Data.get(p.items[0]); if(i.lat) map.flyTo([i.lat,i.lng],13); }});
+    }
+
+    async function refreshC2(){
+        if(!currentExId)return;
+        const [u,e,l,d]=await Promise.all([fetch(`/units/${currentExId}`),fetch(`/events/${currentExId}`),fetch(`/layers/${currentExId}`),fetch(`/documents/${currentExId}`)]);
+        allUnits=await u.json(); allEvents=await e.json(); allLayers=await l.json(); allDocs=await d.json();
+        
+        const visU = allUnits; 
+        c2Groups.clear(); c2Groups.update(visU.map(u=>({id:u.id, content:`<b>${u.callsign||u.name}</b>`})));
+        
+        const uSel=document.getElementById('evt-unit'); uSel.innerHTML='<option value="">Välj...</option>';
+        const melUnit=document.getElementById('mel-unit'); melUnit.innerHTML='<option>Välj...</option>';
+        visU.forEach(u=>{
+            let opt=`<option value="${u.id}">${u.callsign || u.name}</option>`;
+            uSel.innerHTML+=opt; melUnit.innerHTML+=opt;
+        });
+
+        map.eachLayer(layer => { if(layer instanceof L.Marker || layer instanceof L.Polygon) map.removeLayer(layer); });
+
+        const inbox = document.getElementById('inbox-list'); inbox.innerHTML='';
+        const timelineItems = [];
+
+        allEvents.forEach(evt => {
+            const unit = allUnits.find(u=>u.id==evt.unit_id);
+            inbox.innerHTML += `<div class="msg-card" style="border-left:4px solid ${getColor(unit?unit.side:'WHITE')}"><b>${evt.time.replace('T',' ')}</b><br><b>${evt.title}</b><br>${evt.description}</div>`;
+            if(unit) timelineItems.push({id:evt.id, group:evt.unit_id, start:evt.time, content:evt.title, lat:evt.lat, lng:evt.lng});
+            if(evt.lat && unit){
+                const sym = new ms.Symbol(getAirSIDC(unit.side, unit.type), {size:30, uniqueDesignation:unit.callsign});
+                const icon = L.divIcon({className:'', html:sym.asSVG(), iconAnchor:[sym.getAnchor().x, sym.getAnchor().y]});
+                L.marker([evt.lat,evt.lng], {icon:icon}).addTo(map).bindPopup(`<b>${evt.title}</b><br>${evt.description}`);
+            }
+        });
+        c2Data.clear(); c2Data.add(timelineItems);
+        L.geoJSON(allLayers.map(l=>l.geo_json)).addTo(map);
+        renderDocs();
+        if(document.getElementById('mel-list-body')) renderMEL();
+    }
+
+    // --- MANNING / DELTAGARE (FIXAD MED TABELL) ---
+    function openManning(){if(!currentExId)return alert("Välj övning!");document.getElementById('panel-manning').style.display='block';renderManning();}
+    function renderManning(){
+        const b=document.getElementById('manning-list-body'); b.innerHTML=''; let t=0;
+        fetch(`/units/${currentExId}`).then(r=>r.json()).then(units=>{
+            if(units.length === 0) b.innerHTML = '<tr><td colspan="5" style="text-align:center;">Inga förband tillagda.</td></tr>';
+            units.forEach(u=>{
+                t+=u.pax;
+                b.innerHTML+=`<tr>
+                    <td>${u.name}</td>
+                    <td><input type="number" value="${u.pax}" style="width:60px" onchange="updUnit(${u.id},this,'pax')"></td>
+                    <td><input type="number" value="${u.vehicles}" style="width:60px" onchange="updUnit(${u.id},this,'vehicles')"></td>
+                    <td><select onchange="updUnit(${u.id},this,'status')"><option value="INVITED" ${u.status=='INVITED'?'selected':''}>INVITED</option><option value="ACCEPTED" ${u.status=='ACCEPTED'?'selected':''}>ACCEPTED</option></select></td>
+                    <td>${u.status=='ACCEPTED'?'✅':'-'}</td>
+                </tr>`;
+            });
+            document.getElementById('manning-total').innerText=t;
+        });
+    }
+    async function updUnit(id,el,f){
+        const r = await fetch(`/units/${currentExId}`); const units = await r.json(); const u = units.find(x=>x.id===id);
+        if(!u) return;
+        if(f==='pax') u.pax=parseInt(el.value);
+        if(f==='vehicles') u.vehicles=parseInt(el.value);
+        if(f==='status') u.status=el.value;
+        await fetch(`/units/${id}?pax=${u.pax}&vehicles=${u.vehicles}&status=${u.status}`,{method:'PUT'});
+        renderManning();
+    }
+
+    // --- EXPORT FUNKTION (NY) ---
+    async function exportToExcel() {
+        if(!currentExId) return alert("Välj en övning att exportera!");
+        
+        // Hämta all data
+        const [reqs, units] = await Promise.all([
+            fetch(`/requirements/${currentExId}`).then(r=>r.json()),
+            fetch(`/units/${currentExId}`).then(r=>r.json())
+        ]);
+
+        let csv = "\uFEFF"; // BOM för Excel (Svenska tecken)
+        csv += "--- SOR / LOGISTIK ---\n";
+        csv += "Kostnadsställe;Fas;Artikel;Antal;Pris;Summa;Plats;Status\n";
+        reqs.forEach(r => {
+            csv += `${r.cost_center};${r.phase_needed};${r.item};${r.quantity};${r.cost};${r.quantity*r.cost};${r.location};${r.status}\n`;
+        });
+
+        csv += "\n--- DELTAGARE ---\n";
+        csv += "Förband;Pax;Fordon;Status;Callsign;Typ\n";
+        units.forEach(u => {
+            csv += `${u.name};${u.pax};${u.vehicles};${u.status};${u.callsign};${u.type}\n`;
+        });
+
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = `Export_Ovning_${currentExId}.csv`;
+        link.click();
+    }
+
+    // --- HJÄLPFUNKTIONER ---
+    function renderMEL(){
+        const b=document.getElementById('mel-list-body'); b.innerHTML='';
+        [...allEvents].sort((a,b)=>(a.time>b.time?1:-1)).forEach(e=>{
+            const u=allUnits.find(x=>x.id==e.unit_id);
+            const btn = e.status==='PLANNED' ? `<button onclick="setEventStatus(${e.id},'ACTIVE')" class="btn-green">🚀</button>` : e.status;
+            b.innerHTML+=`<tr><td>${e.time.replace('T',' ')}</td><td>${e.inject_code||'-'}</td><td>${u?u.name:'?'}</td><td>${e.mission_type||'-'}</td><td>${e.title}</td><td>${e.status}</td><td>${btn}</td></tr>`;
+        });
+    }
+    
+    async function setEventStatus(id,s){ await fetch(`/events/${id}/status?status=${s}&user=${currentUser.username}`,{method:'PUT'}); refreshC2(); }
+    async function createUnit(){ await post('/units/',{exercise_id:currentExId, name:val('unit-name'), callsign:val('unit-callsign'), type:val('unit-type'), side:val('unit-side')}); refreshC2(); closeOverlays(); renderManning(); }
+    async function submitEvent(){ await post('/events/',{exercise_id:currentExId, unit_id:parseInt(val('evt-unit')), type:val('evt-type'), title:val('evt-title'), description:val('evt-desc'), time:val('evt-time'), lat:selectedLat, lng:selectedLng, user:currentUser.username}); refreshC2(); closeOverlays(); }
+    async function createMELEvent(){ await post('/events/',{exercise_id:currentExId, unit_id:parseInt(val('mel-unit')), inject_code:val('mel-code'), mission_type:val('mel-mission'), title:val('mel-title'), time:val('mel-time'), type:'MAP', description:'ATO Mission', lat:58.4, lng:13.8, user:currentUser.username}); refreshC2(); }
+    async function createDocument(){ await post('/documents/',{exercise_id:currentExId, title:val('doc-title'), category:val('doc-cat'), content:val('doc-content'), author:currentUser.username}); refreshC2(); closeOverlays(); }
+    function renderDocs(){ const l=document.getElementById('doc-list'); l.innerHTML=''; allDocs.forEach(d=>{ l.innerHTML+=`<div class="doc-item"><b>${d.category}</b>: ${d.title}</div>`; }); }
+
+    function val(id){ return document.getElementById(id).value; }
+    function switchView(id){ document.querySelectorAll('.view').forEach(e=>e.classList.remove('active')); document.getElementById(id).classList.add('active'); }
+    function toggleOverlay(id){ document.querySelectorAll('.overlay').forEach(e=>e.style.display='none'); if(id) document.getElementById('panel-'+id).style.display='block'; }
+    function toggleRightPanel(){ document.getElementById('right-panel').classList.toggle('closed'); }
+    function switchTab(id){ document.querySelectorAll('.tab-content').forEach(e=>e.classList.remove('active')); document.querySelectorAll('.tab').forEach(e=>e.classList.remove('active')); document.getElementById('tab-'+id).classList.add('active'); event.target.classList.add('active'); }
+    function closeOverlays(){ document.querySelectorAll('.overlay').forEach(el=>el.style.display='none'); }
+    function goBack(){ switchView('view-planner'); loadExercises(); }
+    
+    async function loadExercises(){try{const r=await fetch('/exercises/');const data=await r.json();items.clear();groups.clear();data.forEach(ex=>{groups.add({id:ex.id,content:`<b>${ex.name}</b>`});items.add({id:'main-'+ex.id,group:ex.id,content:ex.name,start:ex.start_date,end:ex.end_date,type:'range',className:'type-'+ex.type,style:'opacity:0.7;z-index:1;'});fetch(`/phases/${ex.id}`).then(res=>res.json()).then(phases=>{phases.forEach(p=>{items.add({id:'p-'+p.id,group:ex.id,content:p.name,start:p.start_date,end:p.end_date,className:'phase-'+p.name,type:'range',exId:ex.id,style:'z-index:10;color:white;'});});});});}catch(e){console.error(e);}}
+    async function createMTEPExercise(){try{const n=val('new-ex-name'),s=val('new-ex-start'),e=val('new-ex-end');if(!n||!s||!e)return alert("Fyll i allt!");await post('/exercises/',{name:n,type:val('new-ex-type'),start_date:s,end_date:e,fsor_capability:val('new-ex-cap'),fsor_target:100,budget:parseInt(val('new-ex-budget'))||0});await loadExercises();if(timeline)timeline.setWindow(s,e);}catch(err){alert(err);}}
+    function updateItems(){const cat=val('req-cat');const list=document.getElementById('item-list');list.innerHTML="";if(catalog[cat])catalog[cat].forEach(i=>{let opt=document.createElement('option');opt.value=i.name;list.appendChild(opt);});}
+    function updateCost(){const cat=val('req-cat');const item=val('req-item');if(catalog[cat]){const found=catalog[cat].find(i=>i.name===item);if(found)document.getElementById('req-cost').value=found.cost;}}
+    async function addReq(){await post('/requirements/',{exercise_id:currentExId,category:val('req-cat'),item:val('req-item'),quantity:parseInt(val('req-qty'))||0,cost:parseInt(val('req-cost'))||0,priority:val('req-prio'),location:val('req-loc')||"-",justification:"Manuell",cost_center:val('req-center'),phase_needed:val('req-phase')});loadReqs();}
+    async function loadReqs(){const r=await fetch(`/requirements/${currentExId}`);const reqs=await r.json();const tbody=document.getElementById('req-body');tbody.innerHTML="";let total=0;let crit=reqs.filter(r=>r.priority==='CRITICAL'&&r.status!=='APPROVED').length;reqs.forEach(req=>{let sum=(req.quantity*req.cost);total+=sum;tbody.innerHTML+=`<tr><td><b>${req.cost_center}</b></td><td>${req.phase_needed}</td><td>${req.item}</td><td>${req.quantity}</td><td>${req.cost}</td><td>${sum.toLocaleString()}</td><td>${req.location}</td><td style="color:${req.status==='APPROVED'?'#28a745':'orange'}">${req.status}</td><td><button onclick="delReq(${req.id})" class="btn-red" style="padding:2px 6px;">X</button></td></tr>`;});document.getElementById('budget-spent').innerText=total.toLocaleString();document.getElementById('modal-budget-spent').innerText=total.toLocaleString();document.getElementById('modal-budget-total').innerText=currentBudget.toLocaleString();document.getElementById('modal-budget-left').innerText=(currentBudget-total).toLocaleString();let pct=currentBudget>0?Math.round((total/currentBudget)*100):0;document.getElementById('budget-bar').style.width=Math.min(pct,100)+"%";document.getElementById('budget-bar').innerText=pct+"%";document.getElementById('budget-bar').style.background=total>currentBudget?"#dc3545":"#0056b3";document.getElementById('sor-status-text').innerText=crit>0?`${crit} KRITISKA BRISTER`:"LOGISTIK OK";document.getElementById('sor-status-text').style.color=crit>0?"#dc3545":"#28a745";document.getElementById('log-bar').style.width=(100-(crit*10))+"%";document.getElementById('log-bar').style.background=crit>0?"#dc3545":"#28a745";}
+    async function delReq(id){await fetch(`/requirements/${id}`,{method:'DELETE'});loadReqs();}
+    function zoomToFit(){if(timeline)timeline.fit();}
+    function openPhases(){if(!currentExId)return alert("Välj övning!");document.getElementById('panel-phases').style.display='block';}
+    function openLogistics(){if(!currentExId)return alert("Välj övning!");document.getElementById('panel-logistics').style.display='block';loadReqs();}
+    async function addPhase(){await post('/phases/',{exercise_id:currentExId,name:val('phase-type'),start_date:val('phase-start'),end_date:val('phase-end'),color:'red'});loadExercises();closeOverlays();}
+    async function post(url,data){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});if(!r.ok)throw new Error(await r.text());return r;}
+    function getAirSIDC(side,type){let sidc="100";sidc+=(side==='BLUE'?'3':(side==='RED'?'6':'4'));sidc+="0100";switch(type){case 'FIGHTER':sidc+="01010200000000";break;case 'AWACS':sidc+="01010000000000";break;case 'HELO':sidc+="02000000000000";break;case 'SAM':sidc="100"+(side==='BLUE'?'3':'6')+"1000001209000000";break;default:sidc+="00000000000000";break;}return sidc;}
+    function getColor(s){return s==='RED'?'#f44336':(s==='BLUE'?'#2196f3':(s==='ADMIN'?'#ff9800':'#fff'));}
+</script>
+</body>
+</html>

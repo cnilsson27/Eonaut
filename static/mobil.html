@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>FIELD OPS</title>
+    <style>
+        /* TACTICAL MOBILE THEME */
+        body { background-color: #121212; color: #fff; font-family: 'Segoe UI', sans-serif; margin: 0; padding: 0; display: flex; flex-direction: column; height: 100vh; }
+        
+        /* STATUS HEADER */
+        .status-bar { padding: 15px; text-align: center; font-weight: bold; font-size: 0.9em; transition: 0.3s; }
+        .status-online { background: #1b5e20; color: #fff; } /* GRÖN */
+        .status-offline { background: #b71c1c; color: #fff; } /* RÖD */
+        
+        .container { padding: 20px; flex: 1; display: flex; flex-direction: column; gap: 15px; }
+        
+        /* BIG BUTTONS */
+        .btn-action {
+            padding: 25px; border: none; border-radius: 8px; font-size: 1.2em; font-weight: bold; text-transform: uppercase; color: #fff; cursor: pointer;
+            display: flex; align-items: center; justify-content: center; gap: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+        }
+        .btn-enemy { background: #d32f2f; }
+        .btn-log { background: #f57c00; }
+        .btn-blue { background: #1976d2; }
+        
+        /* FORM MODAL */
+        .modal {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #000; z-index: 100;
+            display: none; flex-direction: column; padding: 20px; box-sizing: border-box;
+        }
+        input, textarea, select {
+            width: 100%; padding: 15px; margin-bottom: 15px; background: #222; border: 1px solid #444; color: #fff; font-size: 1.1em; border-radius: 4px; box-sizing: border-box;
+        }
+        label { color: #888; font-size: 0.8em; text-transform: uppercase; display: block; margin-bottom: 5px; }
+        
+        /* SYNC INDICATOR */
+        .sync-queue {
+            background: #333; padding: 10px; border-radius: 4px; text-align: center; color: #aaa; font-size: 0.9em; display: none; margin-top: auto;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="status-bar" class="status-bar status-online">
+        🟢 ANSLUTEN TILL STABEN
+    </div>
+
+    <div class="container">
+        <h2 style="margin:0; text-align:center; border-bottom:2px solid #555; padding-bottom:10px;">FÄLTRAPPORTERING</h2>
+        
+        <div id="setup-area">
+            <label>VÄLJ DIN ENHET</label>
+            <select id="my-unit-select"></select>
+            <label>VÄLJ OPERATION</label>
+            <select id="my-ex-select" onchange="saveConfig()"></select>
+        </div>
+
+        <hr style="border-color:#333; width:100%;">
+
+        <button class="btn-action btn-enemy" onclick="openReport('RED')">🔴 FIENDE OBSERVERAD</button>
+        <button class="btn-action btn-log" onclick="openReport('LOG')">🟠 SKADOR / LOGISTIK</button>
+        <button class="btn-action btn-blue" onclick="openReport('BLUE')">🔵 EGEN POSITION</button>
+
+        <div id="sync-indicator" class="sync-queue">
+            📡 <span id="queue-count">0</span> RAPPORTER VÄNTAR PÅ TÄCKNING...
+        </div>
+    </div>
+
+    <div id="report-modal" class="modal">
+        <h2 id="modal-title">RAPPORTERA</h2>
+        
+        <label>RUBRIK</label>
+        <input id="inp-title" placeholder="Vad ser du?">
+        
+        <label>BESKRIVNING</label>
+        <textarea id="inp-desc" rows="4" placeholder="Detaljer..."></textarea>
+        
+        <input type="hidden" id="inp-type">
+        
+        <button class="btn-action btn-blue" onclick="submitReport()">SKICKA RAPPORT</button>
+        <button class="btn-action" style="background:#444; margin-top:10px;" onclick="closeModal()">AVBRYT</button>
+    </div>
+
+<script>
+    // --- STATE ---
+    let offlineQueue = JSON.parse(localStorage.getItem('offlineQueue') || "[]");
+    let myUnitId = localStorage.getItem('myUnitId') || "";
+    let myExId = localStorage.getItem('myExId') || "";
+
+    // --- INIT ---
+    async function init() {
+        updateStatus();
+        updateQueueUI();
+        
+        // Hämta förband och övningar om vi har nät
+        if(navigator.onLine) {
+            try {
+                const exRes = await fetch('/exercises/');
+                const exs = await exRes.json();
+                const exSel = document.getElementById('my-ex-select');
+                exSel.innerHTML = '<option value="">Välj Operation...</option>';
+                exs.forEach(e => exSel.innerHTML += `<option value="${e.id}">${e.name}</option>`);
+                if(myExId) exSel.value = myExId;
+
+                if(myExId) loadUnits(myExId);
+            } catch(e) { console.log("Kunde inte hämta data (Offline?)"); }
+        }
+
+        // Lyssna på nätverksstatus
+        window.addEventListener('online', () => { updateStatus(); trySync(); });
+        window.addEventListener('offline', () => updateStatus());
+    }
+
+    async function loadUnits(exId) {
+        const uRes = await fetch(`/units/${exId}`);
+        const units = await uRes.json();
+        const uSel = document.getElementById('my-unit-select');
+        uSel.innerHTML = '<option value="">Välj din enhet...</option>';
+        units.forEach(u => uSel.innerHTML += `<option value="${u.id}">${u.name}</option>`);
+        if(myUnitId) uSel.value = myUnitId;
+    }
+
+    function saveConfig() {
+        myExId = document.getElementById('my-ex-select').value;
+        myUnitId = document.getElementById('my-unit-select').value;
+        localStorage.setItem('myExId', myExId);
+        localStorage.setItem('myUnitId', myUnitId);
+        if(myExId) loadUnits(myExId);
+    }
+
+    // --- UI LOGIC ---
+    function updateStatus() {
+        const bar = document.getElementById('status-bar');
+        if(navigator.onLine) {
+            bar.className = 'status-bar status-online';
+            bar.innerText = "🟢 ANSLUTEN TILL STABEN";
+            trySync();
+        } else {
+            bar.className = 'status-bar status-offline';
+            bar.innerText = "🔴 OFFLINE - SPARAR LOKALT";
+        }
+    }
+
+    function openReport(type) {
+        if(!myUnitId || !myExId) { alert("Välj Operation och Enhet först!"); return; }
+        document.getElementById('report-modal').style.display = 'flex';
+        document.getElementById('inp-type').value = type;
+        
+        let title = "";
+        if(type === 'RED') title = "FIENDE: ";
+        if(type === 'LOG') title = "LOGISTIK: ";
+        if(type === 'BLUE') title = "FRAMRYCKNING MÅL: ";
+        document.getElementById('inp-title').value = title;
+    }
+
+    function closeModal() {
+        document.getElementById('report-modal').style.display = 'none';
+        document.getElementById('inp-title').value = "";
+        document.getElementById('inp-desc').value = "";
+    }
+
+    // --- CORE LOGIC: STORE & FORWARD ---
+    function submitReport() {
+        const typeTag = document.getElementById('inp-type').value; // RED/BLUE/LOG
+        
+        // Vi simulerar en GPS-position (I verkligheten: navigator.geolocation)
+        // Slumpa lite runt Skövde för demo
+        const rndLat = 58.3 + (Math.random() * 0.1);
+        const rndLng = 13.8 + (Math.random() * 0.1);
+
+        const payload = {
+            exercise_id: parseInt(myExId),
+            unit_id: parseInt(document.getElementById('my-unit-select').value),
+            type: "MAP", // Allt från fältet blir kart-prickar
+            trigger_id: 0,
+            time: new Date().toISOString().slice(0,16),
+            title: document.getElementById('inp-title').value,
+            description: document.getElementById('inp-desc').value,
+            lat: rndLat,
+            lng: rndLng
+        };
+
+        // SPARA I KÖN
+        offlineQueue.push(payload);
+        localStorage.setItem('offlineQueue', JSON.stringify(offlineQueue));
+        
+        closeModal();
+        updateQueueUI();
+        
+        // Försök skicka direkt om vi har nät
+        if(navigator.onLine) {
+            trySync();
+        } else {
+            alert("Inget nätverk! Rapporten sparad i kön.");
+        }
+    }
+
+    async function trySync() {
+        if(offlineQueue.length === 0) return;
+        if(!navigator.onLine) return;
+
+        const bar = document.getElementById('status-bar');
+        bar.innerText = "🔄 SYNKRONISERAR...";
+
+        try {
+            // Skicka hela kön till servern
+            const res = await fetch('/sync/', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(offlineQueue)
+            });
+            
+            if(res.ok) {
+                const data = await res.json();
+                console.log("Synkade", data.synced, "händelser");
+                
+                // Rensa kön om allt gick bra
+                offlineQueue = [];
+                localStorage.setItem('offlineQueue', "[]");
+                updateQueueUI();
+                bar.innerText = "🟢 ANSLUTEN - SYNK KLAR";
+            }
+        } catch(e) {
+            console.error("Synk misslyckades", e);
+            bar.innerText = "⚠️ SYNK-FEL (Försöker igen senare)";
+        }
+    }
+
+    function updateQueueUI() {
+        const el = document.getElementById('sync-indicator');
+        const count = document.getElementById('queue-count');
+        
+        if(offlineQueue.length > 0) {
+            el.style.display = 'block';
+            count.innerText = offlineQueue.length;
+        } else {
+            el.style.display = 'none';
+        }
+    }
+
+    // Starta
+    init();
+
+</script>
+</body>
+</html>

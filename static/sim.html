@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>VBS3 SIMULATOR BRIDGE</title>
+    <style>
+        /* HACKER THEME */
+        body { background-color: #000; color: #0f0; font-family: 'Courier New', Courier, monospace; padding: 20px; }
+        .container { max-width: 800px; margin: 0 auto; border: 2px solid #0f0; padding: 20px; box-shadow: 0 0 20px #0f0; }
+        h1 { border-bottom: 1px dashed #0f0; margin-top: 0; }
+        
+        .btn { 
+            background: #000; color: #0f0; border: 1px solid #0f0; 
+            padding: 10px 20px; cursor: pointer; font-family: inherit; font-weight: bold; 
+            margin-right: 10px; margin-bottom: 10px; transition: 0.2s;
+        }
+        .btn:hover { background: #0f0; color: #000; }
+        
+        .btn-red { color: #f00; border-color: #f00; }
+        .btn-red:hover { background: #f00; color: #000; }
+        
+        .log { 
+            height: 300px; overflow-y: scroll; border: 1px solid #333; 
+            padding: 10px; margin-top: 20px; color: #aaa; font-size: 0.9em; background: #111;
+        }
+        
+        select, input { background: #000; color: #0f0; border: 1px solid #0f0; padding: 5px; width: 100%; margin-bottom: 10px; box-sizing: border-box; }
+        label { display: block; margin-top: 10px; color: #888; font-size: 0.8em; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>EXTERNAL SIMULATION BRIDGE (VBS3)</h1>
+    <p>Simulating connection to HLA/DIS Gateway...</p>
+    
+    <div style="display:grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px;">
+        <div>
+            <label>TARGET SYSTEM API</label>
+            <input type="text" value="http://127.0.0.1:8000/api/integration/" disabled>
+            
+            <label>SELECT EXERCISE</label> 
+            <select id="ex-select" onchange="loadUnits(this.value)"></select>
+        </div>
+        <div>
+            <label>API KEY</label>
+            <input type="text" value="NATO-TOP-SECRET-KEY-2026" disabled>
+            
+            <label>SELECT ENTITY (UNIT)</label> 
+            <select id="unit-select"></select>
+        </div>
+    </div>
+
+    <div style="border: 1px solid #444; padding: 15px;">
+        <h3 style="margin-top:0; color:#fff;">INJECT SIMULATION DATA</h3>
+        
+        <button class="btn" onclick="sendSignal('MOVEMENT')">📡 SIMULATE MOVEMENT (GPS)</button>
+        <button class="btn" onclick="sendSignal('CONTACT')">⚠️ CONTACT REPORT</button>
+        <button class="btn btn-red" onclick="sendSignal('DESTROYED')">❌ UNIT DESTROYED</button>
+        
+        <hr style="border-color:#333; margin: 15px 0;">
+        <button class="btn" id="auto-btn" onclick="toggleAuto()">🔄 START AUTO-TRACKING</button>
+    </div>
+
+    <div class="log" id="console">
+        > SYSTEM READY.<br>
+        > WAITING FOR COMMANDS...
+    </div>
+</div>
+
+<script>
+    const API_KEY = "NATO-TOP-SECRET-KEY-2026";
+    let autoInterval = null;
+
+    async function init() {
+        log("CONNECTING TO MAIN SYSTEM...");
+        try {
+            const res = await fetch('/exercises/');
+            const data = await res.json();
+            const sel = document.getElementById('ex-select');
+            
+            if(data.length === 0) {
+                log("ERROR: No exercises found in main system.");
+                return;
+            }
+
+            data.forEach(e => sel.innerHTML += `<option value="${e.id}">${e.name}</option>`);
+            
+            // Ladda förband för första övningen
+            loadUnits(data[0].id);
+            log("CONNECTED OK.");
+        } catch(e) { 
+            log("ERROR: Could not connect. Is server running?"); 
+        }
+    }
+
+    async function loadUnits(id) {
+        const res = await fetch(`/units/${id}`);
+        const data = await res.json();
+        const sel = document.getElementById('unit-select');
+        sel.innerHTML = '';
+        data.forEach(u => sel.innerHTML += `<option value="${u.id}">${u.name} (${u.side})</option>`);
+        log(`LOADED ${data.length} UNITS FOR EXERCISE ID ${id}.`);
+    }
+
+    function log(msg) {
+        const c = document.getElementById('console');
+        const time = new Date().toLocaleTimeString();
+        c.innerHTML += `> [${time}] ${msg}<br>`;
+        c.scrollTop = c.scrollHeight;
+    }
+
+    async function sendSignal(type) {
+        const exId = document.getElementById('ex-select').value;
+        const unitId = document.getElementById('unit-select').value;
+        
+        if(!exId || !unitId) { 
+            log("ERROR: Select Exercise and Unit first."); 
+            return; 
+        }
+
+        // Slumpa koordinater (Simulera att enheten rör sig runt Skövde)
+        const lat = 58.35 + (Math.random() * 0.1) - 0.05;
+        const lng = 13.85 + (Math.random() * 0.1) - 0.05;
+
+        const payload = {
+            source_system: "VBS3_SIM_NODE_04",
+            exercise_id: parseInt(exId),
+            unit_id: parseInt(unitId),
+            event_type: type,
+            lat: lat, 
+            lng: lng
+        };
+
+        log(`SENDING ${type} packet...`);
+
+        try {
+            const res = await fetch('/api/integration/', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-api-key': API_KEY
+                },
+                body: JSON.stringify(payload)
+            });
+
+            if(res.ok) {
+                const data = await res.json();
+                log(`✅ ACK RECEIVED. Event ID: ${data.id}`);
+            } else {
+                log("❌ FAILED. Server rejected signal (Check API Key).");
+            }
+        } catch(e) { log("❌ NETWORK ERROR."); }
+    }
+
+    function toggleAuto() {
+        if(autoInterval) {
+            clearInterval(autoInterval);
+            autoInterval = null;
+            document.getElementById('auto-btn').innerText = "🔄 START AUTO-TRACKING";
+            log("STOPPING AUTO-TRACKING.");
+        } else {
+            log("STARTING GPS STREAM (Sending every 3s)...");
+            document.getElementById('auto-btn').innerText = "⏹ STOP AUTO-TRACKING";
+            // Skicka en signal direkt, sen vänta
+            sendSignal('MOVEMENT');
+            autoInterval = setInterval(() => sendSignal('MOVEMENT'), 3000);
+        }
+    }
+
+    init();
+</script>
+</body>
+</html>

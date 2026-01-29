@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>COMMANDER'S DASHBOARD (BI)</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
+    
+    <style>
+        body { background-color: #0b0c10; color: #c5c6c7; font-family: 'Segoe UI', sans-serif; margin: 0; padding: 20px; }
+        h1 { border-bottom: 2px solid #66fcf1; padding-bottom: 10px; color: #66fcf1; display: flex; justify-content: space-between; }
+        
+        /* GRID LAYOUT */
+        .grid { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 150px 400px; gap: 20px; margin-top: 20px; }
+        
+        .card { background: #1f2833; padding: 20px; border-radius: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.5); }
+        .card-header { font-size: 0.9em; text-transform: uppercase; color: #45a29e; margin-bottom: 10px; font-weight: bold; }
+        
+        /* KPI BOXES */
+        .kpi-container { display: flex; justify-content: space-around; align-items: center; height: 100%; text-align: center; }
+        
+        /* FIXAD RAD HÄR: Tog bort den tomma regeln och lade till padding istället */
+        .kpi-box { padding: 5px; }
+        
+        .kpi-val { font-size: 3em; font-weight: bold; color: #fff; }
+        .kpi-label { font-size: 0.8em; color: #888; }
+
+        /* MAP */
+        #heat-map { width: 100%; height: 100%; border-radius: 4px; }
+        
+        select { background: #0b0c10; color: #fff; border: 1px solid #45a29e; padding: 10px; font-size: 1rem; }
+    </style>
+</head>
+<body>
+
+    <h1>
+        AFTER ACTION REVIEW (AAR)
+        <select id="ex-select" onchange="loadDashboard()"></select>
+    </h1>
+
+    <div class="grid">
+        <div class="card">
+            <div class="card-header">MISSIONS STATUS</div>
+            <div class="kpi-container">
+                <div class="kpi-box"><div class="kpi-val" id="kpi-total">0</div><div class="kpi-label">TOTAL EVENTS</div></div>
+                <div class="kpi-box"><div class="kpi-val" id="kpi-pass" style="color:#4caf50">0</div><div class="kpi-label">OBJECTIVES PASSED</div></div>
+                <div class="kpi-box"><div class="kpi-val" id="kpi-fail" style="color:#f44336">0</div><div class="kpi-label">OBJECTIVES FAILED</div></div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">OBJECTIVE COMPLETION RATE</div>
+            <div style="height:100px; display:flex; justify-content:center;">
+                <canvas id="pieChart"></canvas>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">COMBAT INTENSITY (HEATMAP)</div>
+            <div id="heat-map"></div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">TEMPO OF OPERATIONS (Events per Hour)</div>
+            <canvas id="lineChart"></canvas>
+        </div>
+    </div>
+
+<script>
+    let map, heatLayer;
+    let pieChart, lineChart;
+
+    async function init() {
+        // Init Map
+        map = L.map('heat-map').setView([58.4, 13.8], 9);
+        L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png').addTo(map);
+
+        // Ladda övningar
+        const res = await fetch('/exercises/');
+        const data = await res.json();
+        const sel = document.getElementById('ex-select');
+        data.forEach(ex => sel.innerHTML += `<option value="${ex.id}">${ex.name}</option>`);
+        
+        if(data.length > 0) loadDashboard();
+    }
+
+    async function loadDashboard() {
+        const id = document.getElementById('ex-select').value;
+        const res = await fetch(`/api/stats/${id}`);
+        const data = await res.json();
+
+        // 1. KPI
+        document.getElementById('kpi-total').innerText = data.total_events;
+        document.getElementById('kpi-pass').innerText = data.objectives.passed;
+        document.getElementById('kpi-fail').innerText = data.objectives.failed;
+
+        // 2. PIE CHART
+        updatePie(data.objectives);
+
+        // 3. HEATMAP
+        if(heatLayer) map.removeLayer(heatLayer);
+        // leaflet-heat tar en array av [lat, lng, intensity]
+        if(data.heatmap && data.heatmap.length > 0) {
+            heatLayer = L.heatLayer(data.heatmap, {radius: 25, blur: 15, maxZoom: 10}).addTo(map);
+        }
+
+        // 4. LINE CHART
+        updateLine(data.timeline_labels, data.timeline_values);
+    }
+
+    function updatePie(obj) {
+        const ctx = document.getElementById('pieChart').getContext('2d');
+        if(pieChart) pieChart.destroy();
+
+        pieChart = new Chart(ctx, {
+            type: 'doughnut',
+            data: {
+                labels: ['Passed', 'Failed', 'Pending'],
+                datasets: [{
+                    data: [obj.passed, obj.failed, obj.pending],
+                    backgroundColor: ['#4caf50', '#f44336', '#555'],
+                    borderWidth: 0
+                }]
+            },
+            options: { responsive: true, maintainAspectRatio: false, plugins:{legend:{position:'right', labels:{color:'#fff'}}} }
+        });
+    }
+
+    function updateLine(labels, values) {
+        const ctx = document.getElementById('lineChart').getContext('2d');
+        if(lineChart) lineChart.destroy();
+
+        lineChart = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: labels,
+                datasets: [{
+                    label: 'Events',
+                    data: values,
+                    borderColor: '#66fcf1',
+                    backgroundColor: 'rgba(102, 252, 241, 0.1)',
+                    tension: 0.4,
+                    fill: true
+                }]
+            },
+            options: {
+                responsive: true, maintainAspectRatio: false,
+                scales: {
+                    x: { ticks: { color: '#888' }, grid: { color: '#333' } },
+                    y: { ticks: { color: '#888' }, grid: { color: '#333' }, beginAtZero: true }
+                },
+                plugins: { legend: { display: false } }
+            }
+        });
+    }
+
+    init();
+</script>
+</body>
+</html>
